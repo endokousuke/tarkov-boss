@@ -17,6 +17,8 @@ A Windows x64 app that detects boss spawns in official PvE raids running locally
 - While waiting for the next raid, the status dot blinks and the sweep line rotates inside the radar icon when Windows animation effects are enabled.
 - Switch between Dark, Light, and System in the top bar. System follows the Windows app mode by default. Cards use role-specific pixel art.
 - Shows activated, estimated-alive, and confirmed-dead Rogue and Raider counts
+- Shows a dim Black Division card at the bottom of the right column when a spawn is planned, then tracks activations, estimated survivors and confirmed deaths without separate difficulty counts
+- Quick rollback in Settings offers an optional global single-key shortcut to force-close the game and its BE process. It is disabled by default, works only while the app is running, and may require an administrator restart depending on process permissions; rollback is not guaranteed
 - Shows separate Halloween-themed cards for infected and infected Tagilla in the Events section, including infected Tagilla's spawn chance, spawn decision, and life state after activation
 - Lets you choose bosses to monitor for each map
 - Shows combined estimated-alive and confirmed-dead counts for BEAR and USEC in one AI PMC card

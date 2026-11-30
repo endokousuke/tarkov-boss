@@ -7,10 +7,21 @@ internal static class Program
     private const string ActivationEventName=@"Local\TarkovBossMonitor-Activate";
     private const string ActivationOwnerName=@"Local\TarkovBossMonitor-ActivationOwner";
 
-    [STAThread] private static void Main()
+    [STAThread] private static void Main(string[] args)
     {
         try
         {
+        // An elevated replacement must wait until the old instance releases its mutex.
+        if (args.Length == 2 && args[0] == "--elevated-restart" && int.TryParse(args[1], out int oldPid))
+        {
+            try
+            {
+                using var oldProcess = Process.GetProcessById(oldPid);
+                if (!oldProcess.WaitForExit(15000))
+                    throw new TimeoutException(I18n.T("이전 프로그램이 종료되지 않아 관리자 권한으로 다시 시작하지 못했습니다.","原程序未退出，无法以管理员身份重新启动。"));
+            }
+            catch (ArgumentException) { }
+        }
         using var singleton=new Mutex(true,SingletonName,out bool created);
         if(!created){ActivateExistingInstance();return;}
         // Publish the PID before the event becomes available to subsequent launches.

@@ -62,6 +62,7 @@ public class RaidState
     public Dictionary<string,PmcState> Pmcs { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string,BossState> SpecialAis { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public BossState Scavs { get; set; } = new() { Role="assault" };
+    public BossState BlackDivision { get; set; } = new() { Role="blackDivision" };
     // HALLOWEEN_EVENT_BEGIN
     public BossState InfectedScreamer { get; set; } = new() { Role="infectedScreamer" };
     public BossState InfectedTagilla { get; set; } = new() { Role="infectedTagilla" };
@@ -253,6 +254,7 @@ public class LogReader
         => raid.Bosses.Values.SelectMany(b=>b.LifeInstances).Concat(raid.Followers.Values.SelectMany(f=>f.LifeInstances)).Concat(raid.Pmcs.Values.SelectMany(p=>p.LifeInstances))
             .Concat(raid.SpecialAis.Values.SelectMany(s=>s.LifeInstances))
             .Concat(raid.Scavs.LifeInstances)
+            .Concat(raid.BlackDivision.LifeInstances)
             // HALLOWEEN_EVENT_BEGIN
             .Concat(raid.InfectedScreamer.LifeInstances)
             .Concat(raid.InfectedTagilla.LifeInstances)
@@ -440,6 +442,26 @@ public class LogReader
                 }
                 continue;
             }
+            // Multiple wave decisions can coexist; any planned wave keeps the card
+            // planned until an actual activation confirms the role.
+            if(ev.Value.Equals("blackDivision",StringComparison.OrdinalIgnoreCase) && !current.Ended)
+            {
+                var division=current.BlackDivision;
+                if(ev.Kind=="Plan" && division.Status!="Confirmed")
+                {
+                    if(ev.Extra=="True") division.Status="Planned";
+                    else if(division.Status=="Unknown") division.Status="NotPlanned";
+                }
+                else if(ev.Kind=="Active")
+                {
+                    if(division.Status!="Confirmed") {division.At=ev.Time;division.Position=ev.Extra;}
+                    division.Status="Confirmed";
+                    string instance=ev.Id==""?ev.Time.ToString("O"):ev.Id;
+                    if(!division.LifeInstances.Any(i=>i.Profile==instance))
+                        division.LifeInstances.Add(new() {Profile=instance,BotId=ev.BotId,Position=ev.Extra,SpawnedAt=ev.Time});
+                }
+                continue;
+            }
             // HALLOWEEN_EVENT_BEGIN
             if((ev.Value.Equals("infectedScreamer",StringComparison.OrdinalIgnoreCase) || ev.Value.Equals("infectedTagilla",StringComparison.OrdinalIgnoreCase)) && !current.Ended)
             {
@@ -580,6 +602,8 @@ public class LogReader
             foreach(var instance in raid.SpecialAis.Values.SelectMany(s=>s.LifeInstances).Where(i=>i.DiedAt==null)) instance.LifeStatus="DeathUnconfirmedAtEnd";
         if(raid.Ended)
             foreach(var instance in raid.Scavs.LifeInstances.Where(i=>i.DiedAt==null)) instance.LifeStatus="DeathUnconfirmedAtEnd";
+        if(raid.Ended)
+            foreach(var instance in raid.BlackDivision.LifeInstances.Where(i=>i.DiedAt==null)) instance.LifeStatus="DeathUnconfirmedAtEnd";
         // HALLOWEEN_EVENT_BEGIN
         if(raid.Ended)
             foreach(var instance in raid.InfectedScreamer.LifeInstances.Where(i=>i.DiedAt==null)) instance.LifeStatus="DeathUnconfirmedAtEnd";

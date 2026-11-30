@@ -9,6 +9,23 @@ public class CardChangeTrackerTests
     private static RaidState Raid()=>new() {Key="raid-a",Map="factory4_day"};
 
     [Fact]
+    public void BlackDivisionActivationAndDeathHighlightItsOwnCard()
+    {
+        var tracker=new CardChangeTracker();var raid=Raid();tracker.Observe(raid,Now);
+        raid.BlackDivision.Status="Planned";
+        tracker.Observe(raid,Now.AddSeconds(1));
+        Assert.Null(tracker.Recent("blackDivision",Now.AddSeconds(1)));
+        var member=new BossInstance();raid.BlackDivision.LifeInstances.Add(member);
+        tracker.Observe(raid,Now.AddSeconds(1));
+        Assert.Equal(CardChangeTracker.ChangeKind.Activated,tracker.Recent("blackDivision",Now.AddSeconds(1))!.Kind);
+        member.LifeStatus="DeadConfirmed";member.DiedAt=Now.DateTime;
+        tracker.Observe(raid,Now.AddSeconds(2));
+        Assert.Equal(CardChangeTracker.ChangeKind.Death,tracker.Recent("blackDivision",Now.AddSeconds(2))!.Kind);
+        raid.Ended=true;tracker.Observe(raid,Now.AddSeconds(3));
+        Assert.Null(tracker.Recent("blackDivision",Now.AddSeconds(3)));
+    }
+
+    [Fact]
     public void InitialHistoryAndDifferentRaidsDoNotHighlight()
     {
         var tracker=new CardChangeTracker();

@@ -15,6 +15,145 @@ namespace BossMonitor.Tests;
 public class UiRegressionTests
 {
     [Theory]
+    [InlineData("ko-KR", "light")]
+    [InlineData("en-US", "light")]
+    [InlineData("zh-CN", "light")]
+    [InlineData("ko-KR", "dark")]
+    [InlineData("en-US", "dark")]
+    [InlineData("zh-CN", "dark")]
+    public void QuickRollbackSettingsCaptureAndDisableSingleKey(string language, string theme)
+    {
+        OnStaThread(() =>
+        {
+            string? previous=Environment.GetEnvironmentVariable("TARKOV_BOSS_MONITOR_LANGUAGE");
+            try
+            {
+                Environment.SetEnvironmentVariable("TARKOV_BOSS_MONITOR_LANGUAGE",language);
+                Theme.ApplyMode(theme);
+                var settings=new AppSettings();
+                int suspends=0, restores=0, saved=-1;
+                bool failRegistration=false;
+                var view=new SettingsView(settings,[],false,key=>{saved=key;return failRegistration?"registration failed":"";},()=>suspends++,()=>{restores++;return "";},()=>"","");
+                using var source=new HwndSource(new HwndSourceParameters("rollback-ui-test")) {RootVisual=view};
+                var root=Assert.IsType<DockPanel>(view.Content);
+                var tabs=Assert.Single(root.Children.OfType<TabControl>());
+                Assert.Equal(4,tabs.Items.Count);
+                var tab=Assert.IsType<TabItem>(tabs.Items[3]);
+                Assert.Equal(I18n.T("빠른 되돌리기","快速回档"),tab.Header);
+                var panel=Assert.IsType<StackPanel>(Assert.IsType<ScrollViewer>(tab.Content).Content);
+                Assert.Contains(I18n.T("게임 즉시 종료","立即关闭游戏"),Text(panel));
+                var row=panel.Children.OfType<WrapPanel>().First();
+                var buttons=row.Children.OfType<Button>().ToArray();
+                Assert.Equal(2,buttons.Length);
+                var currentKey=Assert.IsType<TextBlock>(panel.Children[panel.Children.IndexOf(row)-1]);
+                Assert.StartsWith(I18n.T("현재 단축키: ","当前快捷键："),currentKey.Text);
+                var adminText=panel.Children.OfType<TextBlock>().SingleOrDefault(text=>text.Text==I18n.T("관리자 권한이 없습니다. 게임 권한에 따라 종료가 실패할 수 있습니다.","当前为非管理员模式，能否关闭游戏取决于游戏进程权限；如关闭失败，请以管理员模式启动。"));
+                WrapPanel? adminRow=null;
+                if(Maintenance.IsAdmin()) Assert.Null(adminText);
+                else
+                {
+                    Assert.NotNull(adminText);
+                    adminRow=Assert.IsType<WrapPanel>(panel.Children[panel.Children.IndexOf(adminText)+1]);
+                    Assert.Equal(I18n.T("관리자 권한으로 실행","以管理员模式启动"),Assert.Single(adminRow.Children.OfType<Button>()).Content);
+                }
+                foreach(double width in new[] {340d,720d})
+                {
+                    panel.Measure(new Size(width,double.PositiveInfinity));
+                    panel.Arrange(new Rect(0,0,width,panel.DesiredSize.Height));
+                    Assert.True(row.TranslatePoint(new Point(),panel).Y >= currentKey.TranslatePoint(new Point(),panel).Y+currentKey.ActualHeight);
+                    if(adminRow!=null)
+                        Assert.True(adminRow.TranslatePoint(new Point(),panel).Y >= adminText!.TranslatePoint(new Point(),panel).Y+adminText.ActualHeight);
+                }
+                buttons[0].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Assert.Equal(1,suspends);
+                var keyArgs=new System.Windows.Input.KeyEventArgs(System.Windows.Input.Keyboard.PrimaryDevice,source,0,System.Windows.Input.Key.F10)
+                {RoutedEvent=System.Windows.Input.Keyboard.PreviewKeyDownEvent};
+                view.RaiseEvent(keyArgs);
+                Assert.Equal(0x79,saved);
+                Assert.Equal(0x79,view.Settings.QuickRollbackKey);
+                Assert.Contains(Text(panel),line=>line.Contains("F10"));
+                failRegistration=true;
+                buttons[0].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                var failedKeyArgs=new System.Windows.Input.KeyEventArgs(System.Windows.Input.Keyboard.PrimaryDevice,source,0,System.Windows.Input.Key.F9)
+                {RoutedEvent=System.Windows.Input.Keyboard.PreviewKeyDownEvent};
+                view.RaiseEvent(failedKeyArgs);
+                Assert.Equal(0x79,view.Settings.QuickRollbackKey);
+                Assert.Contains("registration failed",Text(panel));
+                Assert.Contains(Text(panel),line=>line.Contains("F10"));
+                failRegistration=false;
+                buttons[1].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Assert.Equal(0,saved);
+                Assert.Equal(0,view.Settings.QuickRollbackKey);
+                buttons[0].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                buttons[0].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Assert.Equal(1,restores);
+            }
+            finally {Environment.SetEnvironmentVariable("TARKOV_BOSS_MONITOR_LANGUAGE",previous);}
+        });
+    }
+
+    [Theory]
+    [InlineData("ko-KR", "light")]
+    [InlineData("en-US", "light")]
+    [InlineData("zh-CN", "light")]
+    [InlineData("ko-KR", "dark")]
+    [InlineData("en-US", "dark")]
+    [InlineData("zh-CN", "dark")]
+    public void BlackDivisionAppearsWhenPlannedAndUpdatesOnActivationAndDeath(string language, string theme)
+    {
+        OnStaThread(() =>
+        {
+            string? previous=Environment.GetEnvironmentVariable("TARKOV_BOSS_MONITOR_LANGUAGE");
+            try
+            {
+                Environment.SetEnvironmentVariable("TARKOV_BOSS_MONITOR_LANGUAGE",language);
+                Theme.ApplyMode(theme);
+                var (window,panel)=CreateRenderer("Woods","all");
+                var raid=new RaidState {Map="Woods",Key="black-division"};
+                string title=I18n.T("블랙 디비전","黑色军团");
+                Render(window,raid);
+                Assert.DoesNotContain(title,Text(panel));
+                raid.BlackDivision.Status="NotPlanned";
+                Render(window,raid);
+                Assert.DoesNotContain(title,Text(panel));
+                raid.BlackDivision.Status="Planned";
+                Render(window,raid);
+                var plannedCard=Assert.IsType<Border>(panel.Children[panel.Children.Count-1]);
+                Assert.Contains(title,Text(plannedCard));
+                Assert.Contains(Helpers.Status("Planned"),Text(plannedCard));
+                Assert.Equal(0.8,plannedCard.Opacity);
+                Assert.DoesNotContain(Text(plannedCard),text=>text.Contains(I18n.T("생존 추정","推测存活")));
+                raid.Ended=true;Render(window,raid);
+                plannedCard=Assert.IsType<Border>(panel.Children[panel.Children.Count-1]);
+                Assert.Contains(Helpers.Status("Planned")+I18n.T(" · 레이드 종료"," · 战局已结束"),Text(plannedCard));
+                Assert.Equal(0.8,plannedCard.Opacity);
+                raid.Ended=false;
+                raid.BlackDivision.Status="Confirmed";
+                raid.BlackDivision.At=new DateTime(2000,1,1,9,0,0);
+                raid.BlackDivision.LifeInstances.Add(new());
+                raid.BlackDivision.LifeInstances.Add(new());
+                Render(window,raid);
+                var card=Assert.IsType<Border>(panel.Children[panel.Children.Count-1]);
+                var labels=Text(card).ToList();
+                Assert.Contains(title,labels);
+                Assert.Contains($"{I18n.T("생존 추정","推测存活")} 2{I18n.T("명","个")}",labels);
+                Assert.DoesNotContain(labels,t=>t.Contains("Impossible"));
+                Assert.Same(Theme.SurvivorCard,card.Background);
+                raid.BlackDivision.LifeInstances[0].LifeStatus="DeadConfirmed";
+                raid.BlackDivision.LifeInstances[0].DiedAt=new DateTime(2000,1,1);
+                Render(window,raid);
+                card=Assert.IsType<Border>(panel.Children[panel.Children.Count-1]);
+                Assert.Contains($"{I18n.T("사망 확인","已确认死亡")} 1{I18n.T("명","个")}",Text(card));
+                raid.Ended=true;Render(window,raid);
+                card=Assert.IsType<Border>(panel.Children[panel.Children.Count-1]);
+                Assert.Contains($"{I18n.T("종료 시 사망 미확인","结束时未确认死亡")} 1{I18n.T("명","个")}",Text(card));
+                Assert.Same(Theme.Card,card.Background);
+            }
+            finally {Environment.SetEnvironmentVariable("TARKOV_BOSS_MONITOR_LANGUAGE",previous);}
+        });
+    }
+
+    [Theory]
     [InlineData("ko-KR")]
     [InlineData("en-US")]
     [InlineData("zh-CN")]
@@ -623,6 +762,10 @@ public class UiRegressionTests
             Assert.Equal("7", Field<TextBlock>(window, "playerKills").Text);
             Assert.True(Theme.ApplyMode("light"));
             Assert.Equal(light, surface.Color);
+            // Application.Current can outlive this STA thread after Shutdown.
+            // Do not leave its dispatcher-bound styles for later UI tests.
+            app.Resources.MergedDictionaries.Clear();
+            app.Resources.Clear();
             app.Shutdown();
         });
     }

@@ -6,7 +6,17 @@ namespace BossMonitor.Tests;
 
 public class RealLogTests
 {
-    private static string Expected => File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "fixtures", "real-session", "expected.json"));
+    private static JsonNode Expected
+    {
+        get
+        {
+            var expected = JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "fixtures", "real-session", "expected.json")))!;
+            // This reviewed historical session predates the new role and contains no activations.
+            foreach (var raid in expected.AsArray())
+                raid!["BlackDivision"] = JsonNode.Parse("{\"Role\":\"blackDivision\",\"Status\":\"Unknown\",\"At\":null,\"Position\":\"\",\"Zone\":\"\",\"SpawnChance\":null,\"LifeInstances\":[],\"Count\":0}");
+            return expected;
+        }
+    }
 
     [Fact]
     public void AnonymizedSessionRetainsReviewedRaidState()
@@ -19,7 +29,7 @@ public class RealLogTests
         Assert.Equal(7, raids.Sum(r => r.SpecialAis.Values.Sum(s => s.Count)));
         Assert.Equal(14, raids.Sum(r => r.Scavs.Count));
         Assert.Equal(1, raids.Sum(r => r.Bosses.Values.Sum(b => b.Count)));
-        Assert.Equal(JsonNode.Parse(Expected)!.ToJsonString(), JsonNode.Parse(LogFixture.Snapshot(raids))!.ToJsonString());
+        Assert.True(JsonNode.DeepEquals(Expected, JsonNode.Parse(LogFixture.Snapshot(raids))));
     }
 
     [Fact]
@@ -40,7 +50,7 @@ public class RealLogTests
         string root = Environment.GetEnvironmentVariable("TARKOV_BOSS_TEST_LOG_ROOT")!;
         var reader = new LogReader();
         LogFixture.Replay(reader, root);
-        Assert.Equal(JsonNode.Parse(Expected)!.ToJsonString(), JsonNode.Parse(LogFixture.Snapshot(reader.Raids))!.ToJsonString());
+        Assert.True(JsonNode.DeepEquals(Expected, JsonNode.Parse(LogFixture.Snapshot(reader.Raids))));
     }
 }
 

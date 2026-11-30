@@ -34,6 +34,8 @@ public class MainWindow : Window
         VerticalContentAlignment = VerticalAlignment.Stretch
     };
     private SettingsView? settingsView;
+    private QuickRollbackHotkey? rollbackHotkey;
+    private string rollbackHotkeyError="";
     private WindowState restoreWindowState = WindowState.Normal;
     private bool subpage;
     private bool busy,closed,configuring,exitRequested;
@@ -43,7 +45,7 @@ public class MainWindow : Window
     private DateTime hiddenAt=DateTime.MaxValue;
     private DateTime lastConfig=DateTime.MinValue;
     private DateTime nextUpdateCheckUtc=DateTime.MinValue;
-    private bool checkingForUpdates,updateNotified;
+    private bool checkingForUpdates,updateNotified,rollbackInProgress;
     public MainWindow()
     {
         // The installer configures the machine path. Adopt it in the actual desktop user's profile.
@@ -64,6 +66,16 @@ public class MainWindow : Window
         using var stream=Application.GetResourceStream(new Uri("pack://application:,,,/Assets/boss-monitor.ico")).Stream;
         tray=new Forms.NotifyIcon {Icon=new System.Drawing.Icon(stream),Text="Tarkov Boss Monitor",Visible=true,ContextMenuStrip=menu};tray.DoubleClick+=(s,e)=>Dispatcher.Invoke(ShowMain);
         tray.BalloonTipClicked+=(s,e)=>Dispatcher.Invoke(ShowMain);
+        SourceInitialized+=(s,e)=>
+        {
+            var source=HwndSource.FromHwnd(new WindowInteropHelper(this).Handle);
+            rollbackHotkey=new QuickRollbackHotkey(source,TriggerQuickRollback);
+            if(!rollbackHotkey.Register(settings.QuickRollbackKey))
+            {
+                rollbackHotkeyError=I18n.T("단축키를 등록하지 못했습니다. 다른 키를 선택하세요.","无法注册快捷键，请选择其他按键。");
+                tray.ShowBalloonTip(6000,"Tarkov Boss Monitor",rollbackHotkeyError,Forms.ToolTipIcon.Warning);
+            }
+        };
         StateChanged += (s, e) =>
         {
             if (WindowState != WindowState.Minimized)
@@ -85,7 +97,7 @@ public class MainWindow : Window
         };
         Application.Current.SessionEnding+=(s,e)=>{exitRequested=true;};
         SystemEvents.UserPreferenceChanged += SystemThemeChanged;
-        Closed+=(s,e)=>{closed=true;SystemEvents.UserPreferenceChanged-=SystemThemeChanged;timer.Stop();tray.Visible=false;tray.Dispose();};
+        Closed+=(s,e)=>{closed=true;rollbackHotkey?.Dispose();SystemEvents.UserPreferenceChanged-=SystemThemeChanged;timer.Stop();tray.Visible=false;tray.Dispose();};
     }
 
     private DockPanel CreateShell(UIElement initialPage)
@@ -521,7 +533,7 @@ public class MainWindow : Window
     private void OpenSettings(bool first=false)
     {
         if(busy || configuring || settingsView!=null)return;
-        var view=new SettingsView(settings,reader.ObservedRoles,first);settingsView=view;subpage=true;Topmost=false;page.Content=view;Title=first?I18n.T("처음 시작하기 · Tarkov Boss Monitor","开始使用 · Tarkov Boss Monitor"):I18n.T("설정 · Tarkov Boss Monitor","设置 · Tarkov Boss Monitor");
+        var view=new SettingsView(settings,reader.ObservedRoles,first,SetRollbackHotkey,SuspendRollbackHotkey,RestoreRollbackHotkey,RestartElevated,rollbackHotkeyError);settingsView=view;subpage=true;Topmost=false;page.Content=view;Title=first?I18n.T("처음 시작하기 · Tarkov Boss Monitor","开始使用 · Tarkov Boss Monitor"):I18n.T("설정 · Tarkov Boss Monitor","设置 · Tarkov Boss Monitor");
         if (WindowState == WindowState.Normal && WindowPlacement.TryGetWorkArea(this, out var work))
         {
             double width = Math.Max(Width, Math.Min(DefaultWindowWidth, Math.Max(MinWidth, work.Width - 24)));
@@ -538,6 +550,57 @@ public class MainWindow : Window
             }
             settingsView=null;ReturnToMonitor();Render(DisplayRaid(reader.Current));
         };
+    }
+    private void SuspendRollbackHotkey() => rollbackHotkey?.Suspend();
+    private string RestoreRollbackHotkey()
+    {
+        if(rollbackHotkey==null || !rollbackHotkey.Register(settings.QuickRollbackKey))
+            return rollbackHotkeyError=I18n.T("단축키를 등록하지 못했습니다. 다른 키를 선택하세요.","无法注册快捷键，请选择其他按键。");
+        return rollbackHotkeyError="";
+    }
+    private string SetRollbackHotkey(int key)
+    {
+        int previous=settings.QuickRollbackKey;
+        if(rollbackHotkey==null || !rollbackHotkey.Register(key))
+        {
+            string restore=RestoreRollbackHotkey();
+            return restore!=""?restore:I18n.T("이 키를 등록할 수 없습니다. 다른 키를 선택하세요.","无法注册此按键，请选择其他按键。");
+        }
+        settings.QuickRollbackKey=key;
+        try { settings.Save(); return rollbackHotkeyError=""; }
+        catch(Exception ex)
+        {
+            settings.QuickRollbackKey=previous;
+            string restore=RestoreRollbackHotkey();
+            return I18n.T("단축키를 저장하지 못했습니다.","无法保存快捷键。")+" "+ex.Message+(restore==""?"":" "+restore);
+        }
+    }
+    private async void TriggerQuickRollback()
+    {
+        if(rollbackInProgress)return;
+        rollbackInProgress=true;
+        try
+        {
+            var failures=await Task.Run(QuickRollback.TerminateGame);
+            if(failures.Count>0 && !closed)
+                tray.ShowBalloonTip(8000,"Tarkov Boss Monitor",I18n.T("일부 게임 프로세스를 종료하지 못했습니다. 관리자 권한과 게임 상태를 확인하세요.","部分游戏进程未能关闭，请检查管理员权限和游戏状态。"),Forms.ToolTipIcon.Warning);
+        }
+        finally { rollbackInProgress=false; }
+    }
+    private string RestartElevated()
+    {
+        if(configuring || settingsView?.IsApplying==true)
+            return I18n.T("설정 작업이 완료된 후 다시 시도하세요.","请等待设置操作完成后重试。");
+        try
+        {
+            var start=new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory,"BossMonitor.exe")) {UseShellExecute=true,Verb="runas"};
+            start.ArgumentList.Add("--elevated-restart");start.ArgumentList.Add(Environment.ProcessId.ToString());
+            using var replacement=Process.Start(start)??throw new IOException(I18n.T("프로그램을 시작하지 못했습니다.","无法启动程序。"));
+            exitRequested=true;Close();
+            return "";
+        }
+        catch(System.ComponentModel.Win32Exception) { return I18n.T("관리자 권한 요청이 취소되었거나 실패했습니다.","管理员权限请求已取消或失败。"); }
+        catch(Exception ex) { return ex.Message; }
     }
     private void ReturnToMonitor(){subpage=false;page.Content=monitor;Title="Tarkov Boss Monitor";Topmost=settings.AlwaysOnTop;FitWindowToContent();}
     private async Task Tick()
@@ -624,6 +687,7 @@ public class MainWindow : Window
             .ThenBy(role=>Catalog.BossName(role,settings),StringComparer.CurrentCultureIgnoreCase).ToList();
         var btrLocation=BtrTracker.Estimate(raid,DateTime.Now);
         string signature=raid.Key+raid.Ended+filter.Mode+string.Join("|",roles.Select(r=>r+System.Text.Json.JsonSerializer.Serialize(raid.Bosses.GetValueOrDefault(r))))+System.Text.Json.JsonSerializer.Serialize(raid.Followers)+System.Text.Json.JsonSerializer.Serialize(raid.Pmcs)+System.Text.Json.JsonSerializer.Serialize(raid.SpecialAis)+System.Text.Json.JsonSerializer.Serialize(raid.Scavs)+System.Text.Json.JsonSerializer.Serialize(raid.Btr)+System.Text.Json.JsonSerializer.Serialize(raid.BtrReadyAt)+System.Text.Json.JsonSerializer.Serialize(raid.BtrTaxiAt)+btrLocation?.Key;
+        signature+=System.Text.Json.JsonSerializer.Serialize(raid.BlackDivision);
         // HALLOWEEN_EVENT_BEGIN
         signature+=System.Text.Json.JsonSerializer.Serialize(raid.InfectedScreamer);
         signature+=System.Text.Json.JsonSerializer.Serialize(raid.InfectedTagilla);
@@ -642,6 +706,7 @@ public class MainWindow : Window
         RenderScavs(raid);
         RenderEventMobs(raid, roles.FirstOrDefault(role => role.Equals(ScourgeRole, StringComparison.OrdinalIgnoreCase)));
         RenderBtr(raid,btrLocation);
+        RenderBlackDivision(raid);
         if(filter.Mode=="off"){bosses.Children.Add(Theme.Label(I18n.T("이 맵은 감시하지 않도록 설정되어 있습니다.","此地图已设置为不监控。"),16,Theme.Muted));FitWindowToContent();return;}
         if(roles.Count==0){bosses.Children.Add(Theme.Label(filter.Mode=="selected"?I18n.T("선택된 보스가 없습니다. 설정에서 보스를 선택해 주세요.","未选择首领，请在设置中选择。"):I18n.T("모든 보스 감시 중 · 보스 판정 기록 대기","正在监控所有首领 · 等待判定记录"),16,Theme.Muted));FitWindowToContent();return;}
         foreach (string role in roles)
@@ -785,6 +850,22 @@ public class MainWindow : Window
         if(state.At!=null)content.Children.Add(CompactLabel($"{I18n.T("첫 활성화","首次激活")} {state.At:HH:mm:ss}",12));
         pmcs.Children.Add(HighlightCard(MonitorCard(content, "scav", alive > 0 ? Theme.Green : Theme.Muted,
             IsInactiveCard(state.Status, state.LifeInstances), estimatedAlive: !raid.Ended && alive > 0), "scavs"));
+    }
+    private void RenderBlackDivision(RaidState raid)
+    {
+        var state=raid.BlackDivision;
+        // A positive wave decision is a plan, not an actual activation.
+        if(state.Count==0 && state.Status!="Planned")return;
+        int dead=state.LifeInstances.Count(i=>i.LifeStatus=="DeadConfirmed" && i.DiedAt!=null);
+        int alive=state.Count-dead;
+        var content=new StackPanel {Margin=new Thickness(14,8,14,7)};
+        content.Children.Add(CompactLabel(I18n.T("블랙 디비전","黑色军团"),18));
+        if(state.Count==0)
+            content.Children.Add(CompactLabel(Helpers.Status(state.Status)+(raid.Ended?I18n.T(" · 레이드 종료"," · 战局已结束"):""),15,Theme.Muted));
+        else AddLifeSummary(content,alive,dead,raid.Ended);
+        if(state.At!=null)content.Children.Add(CompactLabel($"{I18n.T("첫 활성화","首次激活")} {state.At:HH:mm:ss}",12));
+        pmcs.Children.Add(HighlightCard(MonitorCard(content,"ai-pmc",alive>0?Theme.Green:Theme.Muted,
+            IsInactiveCard(state.Status,state.LifeInstances),estimatedAlive: !raid.Ended && alive>0),"blackDivision"));
     }
     private void RenderEventMobs(RaidState raid, string? scourge)
     {

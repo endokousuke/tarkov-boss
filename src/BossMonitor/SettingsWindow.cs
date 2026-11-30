@@ -18,7 +18,9 @@ public class SettingsView : UserControl
     private string currentMap="";
     private bool loading,applying;
     private readonly Button save=new() {Content=I18n.T("설정 저장 · 감시 시작","保存设置 · 开始监控")};
-    public SettingsView(AppSettings source,IEnumerable<string> observedRoles,bool first)
+    public SettingsView(AppSettings source,IEnumerable<string> observedRoles,bool first,
+        Func<int,string> setRollbackHotkey,Action suspendRollbackHotkey,Func<string> restoreRollbackHotkey,
+        Func<string> restartElevated,string hotkeyError)
     {
         Settings=System.Text.Json.JsonSerializer.Deserialize<AppSettings>(System.Text.Json.JsonSerializer.Serialize(source,Product.Json),Product.Json)!;
         observed=new(observedRoles,StringComparer.OrdinalIgnoreCase);
@@ -53,6 +55,72 @@ public class SettingsView : UserControl
         body.Children.Add(Theme.Label(I18n.T("게임 로그 · 최근 7일 보관","游戏日志 · 保留最近 7 天"),17));body.Children.Add(Theme.Label(I18n.T("매일 04:00에 Windows 예약 작업으로 정리합니다. 앱이 꺼져 있어도 실행됩니다.\n게임 실행 중·가장 최근 세션은 보호하며, 최근 7일 로그는 용량을 이유로 삭제하지 않습니다.","Windows 计划任务每天 04:00 清理，即使应用未运行也会执行。\n游戏运行期间和最新会话会受到保护，最近 7 天的日志不会因容量原因被删除。"),12,Theme.Muted));body.Children.Add(taskStatus);body.Children.Add(cleanup);body.Children.Add(storage);
         var maintenance=new WrapPanel();maintenance.Children.Add(Theme.Action(I18n.T("예약 작업 복구","修复计划任务"),async(s,e)=>await Repair()));maintenance.Children.Add(Theme.Action(I18n.T("상태 새로고침","刷新状态"),async(s,e)=>await RefreshStatus()));maintenance.Children.Add(Theme.Action(I18n.T("진단 내보내기","导出诊断"),(s,e)=>ExportDiagnostic()));body.Children.Add(maintenance);
         body.Children.Add(Theme.Label(I18n.T("공식 로컬 PvE 상세 로그를 지원합니다. 업데이트는 새 설치 프로그램으로 진행합니다.","支持官方本地 PvE 详细日志。请使用新的安装程序进行更新。"),11,Theme.Muted));
+        body=Section(I18n.T("빠른 되돌리기","快速回档"));
+        body.Children.Add(Theme.Label(I18n.T("게임 즉시 종료","立即关闭游戏"),17));
+        body.Children.Add(Theme.Label(I18n.T("로컬 레이드가 끝나기 전에 게임을 종료하면 퀘스트, 업적, 기술과 캐릭터 상태 등 진행 상황이 저장되지 않을 수 있습니다. 결과 화면 전에 종료해야 하며, 그렇지 않으면 결과를 보장할 수 없습니다.","利用本地战局特性，当战局还未结束时关闭游戏，这一局的进度可能不会被保存，包括任务、成就、技能和角色自身状态。请在黑屏结算之前关闭游戏，否则效果无法保证。"),14,Theme.Muted));
+        body.Children.Add(Theme.Label(I18n.T("이 기능은 게임 프로세스를 즉시 강제 종료합니다. Alt+F4는 종료가 지연되어 되돌리기에 실패할 수 있습니다.","此功能相比 ALT+F4 的优势在于可以立即强制关闭游戏，ALT+F4 有时会因游戏没有立即关闭导致回档失败。"),14,Theme.Muted));
+        body.Children.Add(Theme.Label(I18n.T("단축키 설정","设定你的快捷键"),17));
+        var hotkeyStatus=Theme.Label(hotkeyError,13,Theme.Muted);
+        var currentKey=Theme.Label("",14);
+        bool capturing=false;
+        var keyButton=Theme.Action(I18n.T("단축키 설정","设置快捷键"),(s,e)=>{});
+        void UpdateKey() => currentKey.Text=I18n.T("현재 단축키: ","当前快捷键：")+(Settings.QuickRollbackKey==0?I18n.T("설정 안 됨","未设置"):System.Windows.Input.KeyInterop.KeyFromVirtualKey(Settings.QuickRollbackKey).ToString());
+        void CancelCapture()
+        {
+            if(!capturing)return;
+            capturing=false;
+            keyButton.Content=I18n.T("단축키 설정","设置快捷键");
+            hotkeyStatus.Text=restoreRollbackHotkey();
+        }
+        keyButton.Click+=(s,e)=>
+        {
+            if(capturing){CancelCapture();return;}
+            suspendRollbackHotkey();capturing=true;
+            keyButton.Content=I18n.T("설정 취소","取消设置");
+            hotkeyStatus.Text=I18n.T("키보드의 키 하나를 누르세요. 수정 키와 F12는 사용할 수 없습니다.","请按一个键盘按键；修饰键和 F12 不可用。");
+            keyButton.Focus();
+        };
+        PreviewKeyDown+=(s,e)=>
+        {
+            if(!capturing)return;
+            e.Handled=true;
+            var key=e.Key==System.Windows.Input.Key.System?e.SystemKey:e.Key;
+            int virtualKey=System.Windows.Input.KeyInterop.VirtualKeyFromKey(key);
+            if(System.Windows.Input.Keyboard.Modifiers!=System.Windows.Input.ModifierKeys.None || !QuickRollbackHotkey.IsSupported(virtualKey))
+            {
+                hotkeyStatus.Text=I18n.T("이 키는 사용할 수 없습니다. 다른 키 하나를 누르세요.","此按键不可用，请按其他单个按键。");
+                return;
+            }
+            capturing=false;keyButton.Content=I18n.T("단축키 설정","设置快捷键");
+            string error=setRollbackHotkey(virtualKey);
+            if(error==""){Settings.QuickRollbackKey=virtualKey;UpdateKey();}
+            hotkeyStatus.Text=error==""?I18n.T("단축키가 저장되었습니다. 누르면 확인 없이 게임이 강제 종료됩니다.","快捷键已保存。按下后会直接强制关闭游戏，不再确认。"):error;
+        };
+        body.Children.Add(currentKey);
+        var keyRow=new WrapPanel();keyRow.Children.Add(keyButton);
+        keyRow.Children.Add(Theme.Action(I18n.T("단축키 해제","禁用快捷键"),(s,e)=>
+        {
+            CancelCapture();string error=setRollbackHotkey(0);
+            if(error==""){Settings.QuickRollbackKey=0;UpdateKey();}
+            hotkeyStatus.Text=error;
+        }));
+        body.Children.Add(keyRow);body.Children.Add(hotkeyStatus);UpdateKey();
+        body.Children.Add(Theme.Label(I18n.T("전역 단축키는 앱이 실행 중일 때만 작동하며, 게임 밖에서도 작동합니다. 게임에서 사용하는 키를 피하세요.","全局快捷键仅在本程序运行时生效，在游戏外也会触发。请避开游戏常用按键。"),13,Theme.Muted));
+        if(!Maintenance.IsAdmin())
+        {
+            body.Children.Add(Theme.Label(I18n.T("관리자 권한이 없습니다. 게임 권한에 따라 종료가 실패할 수 있습니다.","当前为非管理员模式，能否关闭游戏取决于游戏进程权限；如关闭失败，请以管理员模式启动。"),13,Theme.Muted));
+            var adminRow=new WrapPanel();
+            var elevate=Theme.Action(I18n.T("관리자 권한으로 실행","以管理员模式启动"),(s,e)=>
+            {
+                if(MessageBox.Show(Window.GetWindow(this),I18n.T("관리자 권한으로 다시 시작합니다. 저장하지 않은 다른 설정은 사라집니다. 계속하시겠습니까?","将以管理员身份重新启动，其他未保存的设置会丢失。是否继续？"),"Tarkov Boss Monitor",MessageBoxButton.YesNo,MessageBoxImage.Question)!=MessageBoxResult.Yes)return;
+                CancelCapture();hotkeyStatus.Text=restartElevated();
+            });
+            adminRow.Children.Add(elevate);
+            body.Children.Add(adminRow);
+        }
+        tabs.SelectionChanged+=(s,e)=>{if(ReferenceEquals(e.Source,tabs))CancelCapture();};
+        IsVisibleChanged+=(s,e)=>{if(!IsVisible)CancelCapture();};
+        Unloaded+=(s,e)=>CancelCapture();
         RefreshMaps("Interchange");
         Loaded+=async(s,e)=>{await Discover();await RefreshStatus();};
     }
